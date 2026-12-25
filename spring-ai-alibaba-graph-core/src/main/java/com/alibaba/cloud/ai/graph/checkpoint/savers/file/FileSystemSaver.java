@@ -41,6 +41,7 @@ import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
@@ -58,7 +59,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 
@@ -268,20 +268,78 @@ public class FileSystemSaver implements ManagedCheckpointSaver {
 	}
 
 	private String getBaseName(RunnableConfig config) {
-		var threadId = config.threadId().orElse(THREAD_ID_DEFAULT);
-		return format("thread-%s", threadId);
+		return format("thread-%s", getThreadId(config));
+	}
+
+	/**
+	 * Validates that a thread id can be used as a single checkpoint file name element.
+	 * <p>
+	 * The thread id becomes part of the file name of the legacy checkpoint file, so a
+	 * thread id that carries path information would let the checkpoint be written
+	 * outside the target folder. Both separators are rejected explicitly, because a
+	 * backslash is a valid file name character on POSIX systems and would otherwise
+	 * only be rejected on Windows.
+	 * </p>
+	 * <p>
+	 * The reserved id of the thread that runs without an explicit thread id is
+	 * rejected as well. An explicit thread id of that value would address the same
+	 * file as the implicit one, so the two threads would share their checkpoints.
+	 * </p>
+	 * @param threadId the thread id to validate
+	 */
+	private static void validateThreadId(String threadId) {
+		if (threadId == null || threadId.trim().isEmpty()) {
+			throw new IllegalArgumentException("threadId cannot be null or empty");
+		}
+		if (THREAD_ID_DEFAULT.equals(threadId)) {
+			throw new IllegalArgumentException("threadId '" + THREAD_ID_DEFAULT + "' is reserved for the default thread");
+		}
+		if (threadId.indexOf('/') >= 0 || threadId.indexOf('\\') >= 0) {
+			throw new IllegalArgumentException("threadId contains an unsafe path segment: " + threadId);
+		}
+		Path candidate;
+		try {
+			candidate = Paths.get(threadId);
+		}
+		catch (InvalidPathException ex) {
+			throw new IllegalArgumentException("threadId contains an unsafe path segment: " + threadId, ex);
+		}
+		if (candidate.isAbsolute() || candidate.getNameCount() != 1 || ".".equals(threadId) || "..".equals(threadId)) {
+			throw new IllegalArgumentException("threadId contains an unsafe path segment: " + threadId);
+		}
+	}
+
+	/**
+	 * Returns the thread id of the given configuration, after it has been validated.
+	 * <p>
+	 * The reserved id of the default thread is only allowed when the configuration
+	 * carries no thread id at all, because then it is the implicit name of that
+	 * thread and not an explicit choice that could address another thread.
+	 * </p>
+	 * @param config the configuration to read the thread id from
+	 * @return the thread id
+	 */
+	private String getThreadId(RunnableConfig config) {
+		var threadId = config.threadId().orElse(null);
+		if (threadId == null) {
+			return THREAD_ID_DEFAULT;
+		}
+		validateThreadId(threadId);
+		return threadId;
 	}
 
 	private Path getPath(RunnableConfig config) {
-		return Paths.get(targetFolder.toString(), getBaseName(config).concat(EXTENSION));
+		var threadId = getThreadId(config);
+		var folder = targetFolder.toAbsolutePath();
+		var path = folder.resolve(getBaseName(config).concat(EXTENSION));
+		if (!path.getParent().equals(folder)) {
+			throw new IllegalArgumentException("threadId contains an unsafe path segment: " + threadId);
+		}
+		return path;
 	}
 
 	private File getFile(RunnableConfig config) {
 		return getPath(config).toFile();
-	}
-
-	private String getThreadId(RunnableConfig config) {
-		return config.threadId().orElse(THREAD_ID_DEFAULT);
 	}
 
 	private void serialize(LinkedList<Checkpoint> checkpoints, File outFile) throws IOException {
@@ -484,6 +542,7 @@ public class FileSystemSaver implements ManagedCheckpointSaver {
 			return managed.storage(null).readHistory(config);
 		}
 		requireCurrentCompatibilityMode();
+		getThreadId(config);
 		lock.lock();
 		try {
 			LinkedList<Checkpoint> checkpoints = loadCheckpoints(config);
@@ -513,6 +572,7 @@ public class FileSystemSaver implements ManagedCheckpointSaver {
 			return managed.storage(null).readCheckpoint(config, null);
 		}
 		requireCurrentCompatibilityMode();
+		getThreadId(config);
 		lock.lock();
 		try {
 			String threadId = getThreadId(config);
@@ -547,6 +607,7 @@ public class FileSystemSaver implements ManagedCheckpointSaver {
 			return managed.storage(null).commitDirect(config, checkpoint);
 		}
 		requireCurrentCompatibilityMode();
+		getThreadId(config);
 		lock.lock();
 		try {
 			String threadId = getThreadId(config);
@@ -595,9 +656,17 @@ public class FileSystemSaver implements ManagedCheckpointSaver {
 	/**
 	 * Releases the checkpoints associated with the given configuration. This involves
 	 * copying the current checkpoint file (e.g., "thread-123.saver") to a versioned
-	 * backup file (e.g., "thread-123-v1.saver", "thread-123-v2.saver", etc.) based on
+	 * backup file (e.g., "thread-123.saver.v1", "thread-123.saver.v2", etc.) based on
 	 * existing versioned files, deleting the original unversioned file, and then clearing
 	 * the in-memory checkpoints.
+	 * <p>
+	 * The version is placed after the extension, so that the live file of a thread
+	 * always ends with the extension and a backup always ends with the version. The
+	 * live file of a thread and the backup of another thread therefore never have
+	 * the same name, whatever the thread id is. Backups of the previous naming
+	 * ("thread-123-v1.saver") are recognized by the version scan, so that a release
+	 * that follows one of them does not overwrite it.
+	 * </p>
 	 * @param config The configuration for which to release checkpoints.
 	 * @throws Exception If an error occurs during file operations or releasing from
 	 * memory.
@@ -610,32 +679,72 @@ public class FileSystemSaver implements ManagedCheckpointSaver {
 			return;
 		}
 
-		var versionPattern = Pattern.compile(Pattern.quote(getBaseName(config)) + "-v(\\d+)" + Pattern.quote(EXTENSION) + "$");
-
-		int maxVersion = 0;
-		try (var stream = Files.list(targetFolder)) {
-			maxVersion = stream.map(path -> path.getFileName().toString())
-				.map(versionPattern::matcher)
-				.filter(Matcher::matches)
-				.mapToInt(matcher -> Integer.parseInt(matcher.group(1)))
-				.max()
-				.orElse(0); // Default to 0 if no versioned files found
-		}
-		catch (IOException e) {
-			log.error(
-					"Failed to list directory {} to determine next version number for backup. Skipping file operations.",
-					targetFolder, e);
-			return;
-		}
+		int maxVersion = findMaxBackupVersion(config);
 
 		int nextVersion = maxVersion + 1;
-		var backupFilename = format("%s-v%d%s", getBaseName(config), nextVersion, EXTENSION);
+		var backupFilename = backupFileName(config, nextVersion);
 		Path backupPath = targetFolder.resolve(backupFilename);
 
 		Files.copy(currentPath, backupPath, StandardCopyOption.REPLACE_EXISTING);
 
 		Files.delete(currentPath);
 
+	}
+
+	/**
+	 * Returns the name of the backup file of a release.
+	 * <p>
+	 * The version is placed after the extension, so that the live file of a thread
+	 * always ends with the extension and a backup always ends with the version. The
+	 * live file of a thread and the backup of another thread can therefore never
+	 * have the same name, whatever the thread id is.
+	 * </p>
+	 * @param config the configuration of the released thread
+	 * @param version the version of the backup
+	 * @return the name of the backup file
+	 */
+	private String backupFileName(RunnableConfig config, int version) {
+		return format("%s%s.v%d", getBaseName(config), EXTENSION, version);
+	}
+
+	/**
+	 * Returns the highest version of the backups of the given thread.
+	 * <p>
+	 * The backups of the previous naming are recognized as well, so that a release
+	 * that follows a release of the previous naming does not overwrite it. A file of
+	 * the previous naming cannot be told apart from the live file of another thread,
+	 * so the version of such a file is only used to continue after it.
+	 * </p>
+	 * @param config the configuration of the thread
+	 * @return the highest version that was found, or zero when there is none
+	 */
+	private int findMaxBackupVersion(RunnableConfig config) {
+		var baseName = getBaseName(config);
+		var currentPattern = Pattern.compile(Pattern.quote(baseName) + Pattern.quote(EXTENSION) + "\\.v(\\d+)$");
+		var legacyPattern = Pattern.compile(Pattern.quote(baseName) + "-v(\\d+)" + Pattern.quote(EXTENSION) + "$");
+
+		try (var stream = Files.list(targetFolder)) {
+			return stream.map(path -> path.getFileName().toString())
+				.map(name -> {
+					var current = currentPattern.matcher(name);
+					if (current.matches()) {
+						return Integer.parseInt(current.group(1));
+					}
+					var legacy = legacyPattern.matcher(name);
+					if (legacy.matches()) {
+						return Integer.parseInt(legacy.group(1));
+					}
+					return 0;
+				})
+				.max(Integer::compareTo)
+				.orElse(0);
+		}
+		catch (IOException e) {
+			log.error(
+					"Failed to list directory {} to determine next version number for backup. Skipping file operations.",
+					targetFolder, e);
+			return 0;
+		}
 	}
 
 	/**
@@ -648,6 +757,7 @@ public class FileSystemSaver implements ManagedCheckpointSaver {
 			throw new UnsupportedOperationException("Use archive pruning and checkpoint blob GC in managed mode");
 		}
 		requireCurrentCompatibilityMode();
+		getThreadId(config);
 		Path path = getPath(config);
 		try {
 			boolean deleted = Files.deleteIfExists(path);

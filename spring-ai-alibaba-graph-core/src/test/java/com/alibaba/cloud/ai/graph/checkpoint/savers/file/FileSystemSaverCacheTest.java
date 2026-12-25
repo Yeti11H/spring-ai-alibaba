@@ -100,7 +100,7 @@ public class FileSystemSaverCacheTest {
 		assertEquals(2, tag.checkpoints().size());
 		assertTrue(saver.get(config).isEmpty());
 		assertFalse(Files.exists(tempDir.resolve("thread-thread-1.saver")));
-		assertTrue(Files.exists(tempDir.resolve("thread-thread-1-v1.saver")));
+		assertTrue(Files.exists(tempDir.resolve("thread-thread-1.saver.v1")));
 	}
 
 	@Test

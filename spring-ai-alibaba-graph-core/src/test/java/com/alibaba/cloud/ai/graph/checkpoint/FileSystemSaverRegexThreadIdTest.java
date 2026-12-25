@@ -68,7 +68,7 @@ public class FileSystemSaverRegexThreadIdTest {
 
 		assertEquals(threadId, firstTag.threadId());
 		assertFalse(Files.exists(root.resolve("thread-" + threadId + ".saver")));
-		assertTrue(Files.exists(root.resolve("thread-" + threadId + "-v1.saver")));
+		assertTrue(Files.exists(root.resolve("thread-" + threadId + ".saver.v1")));
 
 		saver.put(config, checkpoint("second"));
 		var secondReleaseTag = saver.release(config);
@@ -76,9 +76,9 @@ public class FileSystemSaverRegexThreadIdTest {
 		assertEquals(threadId, secondReleaseTag.threadId());
 		assertFalse(Files.exists(root.resolve("thread-" + threadId + ".saver")));
 		if (assertPriorVersion) {
-			assertTrue(Files.exists(root.resolve("thread-" + threadId + "-v1.saver")));
+			assertTrue(Files.exists(root.resolve("thread-" + threadId + ".saver.v1")));
 		}
-		assertTrue(Files.exists(root.resolve("thread-" + threadId + "-v2.saver")));
+		assertTrue(Files.exists(root.resolve("thread-" + threadId + ".saver.v2")));
 	}
 
 	private static FileSystemSaver saver(Path root) {
