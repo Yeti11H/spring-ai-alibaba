@@ -189,25 +189,27 @@ class A2aNodeActionWithConfigTests {
 	}
 
 	/**
-	 * Test that extractResponseText returns empty string for "canceled" state.
+	 * Test that extractResponseText reports a canceled task as a failure.
 	 */
 	@Test
-	void extractResponseText_withCanceledState_returnsEmptyString() throws Exception {
+	void extractResponseText_withCanceledState_reportsAFailure() throws Exception {
 		Map<String, Object> result = new HashMap<>();
 		result.put("kind", "status-update");
 		Map<String, Object> status = new HashMap<>();
 		status.put("state", "canceled");
 		result.put("status", status);
 
-		String response = invokeExtractResponseText(result);
-		assertEquals("", response, "canceled state should return empty string");
+		var thrown = assertThrows(java.lang.reflect.InvocationTargetException.class,
+				() -> invokeExtractResponseText(result));
+		assertTrue(thrown.getCause() instanceof A2aRemoteCallException, String.valueOf(thrown.getCause()));
+		assertTrue(thrown.getCause().getMessage().contains("canceled"), thrown.getCause().getMessage());
 	}
 
 	/**
 	 * Test that extractResponseText returns empty string for known ignorable states.
 	 */
 	@ParameterizedTest
-	@ValueSource(strings = {"completed", "processing", "failed", "submitted", "canceled"})
+	@ValueSource(strings = {"completed", "processing", "submitted"})
 	void extractResponseText_withIgnorableStates_returnsEmptyString(String state) throws Exception {
 		Map<String, Object> result = new HashMap<>();
 		result.put("kind", "status-update");
@@ -217,6 +219,24 @@ class A2aNodeActionWithConfigTests {
 
 		String response = invokeExtractResponseText(result);
 		assertEquals("", response, state + " state should return empty string");
+	}
+
+	/**
+	 * Test that extractResponseText reports a failed remote task as a failure.
+	 */
+	@ParameterizedTest
+	@ValueSource(strings = {"failed", "canceled"})
+	void extractResponseText_withAFailingState_reportsAFailure(String state) throws Exception {
+		Map<String, Object> result = new HashMap<>();
+		result.put("kind", "status-update");
+		Map<String, Object> status = new HashMap<>();
+		status.put("state", state);
+		result.put("status", status);
+
+		var thrown = assertThrows(java.lang.reflect.InvocationTargetException.class,
+				() -> invokeExtractResponseText(result));
+		assertTrue(thrown.getCause() instanceof A2aRemoteCallException, String.valueOf(thrown.getCause()));
+		assertTrue(thrown.getCause().getMessage().contains(state), thrown.getCause().getMessage());
 	}
 
 	/**

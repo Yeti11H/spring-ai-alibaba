@@ -218,6 +218,12 @@ public class A2aNodeActionWithConfig implements NodeActionWithConfig {
 
 	/**
 	 * Create a streaming generator.
+	 * <p>
+	 * A failure of the remote agent is reported as an {@link A2aRemoteCallException},
+	 * which the generator turns into an error signal of the stream. The failure is
+	 * not turned into an output, because an output that carries an error is
+	 * indistinguishable from a reply of the remote agent for the caller.
+	 * </p>
 	 */
 	private AsyncGenerator<NodeOutput> createStreamingGenerator(OverAllState state, RunnableConfig config) throws Exception {
 		final String requestPayload = buildSendStreamingMessageRequest(state, config);
@@ -228,9 +234,7 @@ public class A2aNodeActionWithConfig implements NodeActionWithConfig {
 		return AsyncGeneratorQueue.of(queue, q -> {
 			String baseUrl = resolveAgentBaseUrl(this.agentCard);
 			if (baseUrl == null || baseUrl.isBlank()) {
-				StreamingOutput errorOutput = buildStreamingOutput("Error: AgentCard.url is empty", state);
-				queue.add(AsyncGenerator.Data.of(errorOutput));
-				return;
+				throw new A2aRemoteCallException("AgentCard.url is empty");
 			}
 
 			try (CloseableHttpClient httpClient = HttpClients.createDefault()) {
@@ -242,16 +246,12 @@ public class A2aNodeActionWithConfig implements NodeActionWithConfig {
 				httpClient.execute(post, response -> {
 					int statusCode = response.getCode();
 					if (statusCode != 200) {
-						StreamingOutput errorOutput = buildStreamingOutput("HTTP request failed, status: " + statusCode, state);
-						queue.add(AsyncGenerator.Data.of(errorOutput));
-						return null;
+						throw new A2aRemoteCallException("HTTP request failed, status: " + statusCode);
 					}
 
 					HttpEntity entity = response.getEntity();
 					if (entity == null) {
-						StreamingOutput errorOutput = buildStreamingOutput("Empty HTTP entity", state);
-						queue.add(AsyncGenerator.Data.of(errorOutput));
-						return null;
+						throw new A2aRemoteCallException("Empty HTTP entity");
 					}
 
 					String contentType = entity.getContentType() != null ? entity.getContentType() : "";
@@ -270,21 +270,16 @@ public class A2aNodeActionWithConfig implements NodeActionWithConfig {
 								if ("[DONE]".equals(jsonContent)) {
 									break;
 								}
-								try {
-									Map<String, Object> parsed = JSON.parseObject(jsonContent,
+								Map<String, Object> parsed = JSON.parseObject(jsonContent,
 										new TypeReference<Map<String, Object>>() {
 										});
-									Map<String, Object> result = (Map<String, Object>) parsed.get("result");
-									if (result != null) {
-										String text = extractResponseText(result);
-										if (text != null && !text.isEmpty()) {
-											accumulated.append(text);
-											queue.add(AsyncGenerator.Data
-												.of(buildStreamingOutput(text, state)));
-										}
+								Map<String, Object> result = (Map<String, Object>) parsed.get("result");
+								if (result != null) {
+									String text = extractResponseText(result);
+									if (text != null && !text.isEmpty()) {
+										accumulated.append(text);
+										queue.add(AsyncGenerator.Data.of(buildStreamingOutput(text, state)));
 									}
-								}
-								catch (Exception ignore) {
 								}
 							}
 						}
@@ -292,34 +287,80 @@ public class A2aNodeActionWithConfig implements NodeActionWithConfig {
 					else {
 						// Non-SSE: read the full body and emit a single output
 						String body = EntityUtils.toString(entity, "UTF-8");
-						try {
-							Map<String, Object> resultMap = JSON.parseObject(body,
-								new TypeReference<Map<String, Object>>() {
-								});
-							Map<String, Object> result = (Map<String, Object>) resultMap.get("result");
-							String text = extractResponseText(result);
-							if (text != null && !text.isEmpty()) {
-								accumulated.append(text);
-								queue.add(AsyncGenerator.Data.of(buildStreamingOutput(text, state)));
-							}
-						}
-						catch (Exception ex) {
-							queue.add(AsyncGenerator.Data
-								.of(buildStreamingOutput("Error: " + ex.getMessage(), state)));
+						Map<String, Object> resultMap = JSON.parseObject(body,
+							new TypeReference<Map<String, Object>>() {
+							});
+						Map<String, Object> result = (Map<String, Object>) resultMap.get("result");
+						String text = extractResponseText(result);
+						if (text != null && !text.isEmpty()) {
+							accumulated.append(text);
+							queue.add(AsyncGenerator.Data.of(buildStreamingOutput(text, state)));
 						}
 					}
 
 					return null;
 				});
 			}
+			catch (A2aRemoteCallException ex) {
+				throw withPartialResult(ex, accumulated.toString());
+			}
 			catch (Exception e) {
-				StreamingOutput errorOutput = buildStreamingOutput("Error: " + e.getMessage(), state);
-				queue.add(AsyncGenerator.Data.of(errorOutput));
+				throw withPartialResult(
+						new A2aRemoteCallException("HTTP request failed: " + e.getMessage(), e),
+						accumulated.toString());
 			}
-			finally {
-				queue.add(AsyncGenerator.Data.done(Map.of(outputKey, accumulated.toString())));
-			}
+
+			queue.add(AsyncGenerator.Data.done(Map.of(outputKey, accumulated.toString())));
 		});
+	}
+
+	/**
+	 * Describes the message that the remote agent attached to its status.
+	 * <p>
+	 * The remote agent reports the reason of a failure in the message of the status,
+	 * so the reason is carried over into the failure that is reported to the caller.
+	 * </p>
+	 * @param status the status of the remote agent
+	 * @return the text of the message, or an empty string when there is none
+	 */
+	private String describeStatusMessage(Map<String, Object> status) {
+		if (status == null) {
+			return "";
+		}
+		Object message = status.get("message");
+		if (!(message instanceof Map)) {
+			return "";
+		}
+		Object parts = ((Map<?, ?>) message).get("parts");
+		if (!(parts instanceof List)) {
+			return "";
+		}
+		for (Object part : (List<?>) parts) {
+			if (part instanceof Map) {
+				Object text = ((Map<?, ?>) part).get("text");
+				if (text != null && !String.valueOf(text).isBlank()) {
+					return ": " + text;
+				}
+			}
+		}
+		return "";
+	}
+
+	/**
+	 * Attaches the content that the remote agent sent before the failure.
+	 * <p>
+	 * A caller can then tell a partial result from a complete one: the failure is
+	 * still reported, but the content that did arrive is not lost.
+	 * </p>
+	 * @param exception the failure to attach the content to
+	 * @param partialResult the content that arrived before the failure
+	 * @return the failure, carrying the partial result
+	 */
+	private A2aRemoteCallException withPartialResult(A2aRemoteCallException exception, String partialResult) {
+		if (exception.hasPartialResult() || partialResult == null || partialResult.isEmpty()) {
+			return exception;
+		}
+		return new A2aRemoteCallException(exception.getMessage(), exception.getCause(), partialResult);
 	}
 
 	/**
@@ -558,7 +599,10 @@ public class A2aNodeActionWithConfig implements NodeActionWithConfig {
 					return "";
 				}
 				else if ("failed".equals(state)) {
-					return "";
+					// The remote agent reported a failure. It is not turned into an empty
+					// reply, because the caller would read that as a successful call.
+					throw new A2aRemoteCallException("The remote agent reported the state 'failed'"
+							+ describeStatusMessage(status));
 				}
 				else if ("working".equals(state)) {
 					Map<String, Object> message = (Map<String, Object>) status.get("message");
@@ -581,8 +625,10 @@ public class A2aNodeActionWithConfig implements NodeActionWithConfig {
 					return "";
 				}
 				else if ("canceled".equals(state)) {
-					// canceled state should be ignored
-					return "";
+					// The remote agent canceled the task. It is not turned into an empty
+					// reply, because the caller would read that as a successful call.
+					throw new A2aRemoteCallException("The remote agent reported the state 'canceled'"
+							+ describeStatusMessage(status));
 				}
 				else {
 					return "Agent State: " + state;

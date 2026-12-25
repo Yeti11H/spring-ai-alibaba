@@ -29,6 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -151,10 +152,11 @@ class Issue3608ReproductionTest {
 	}
 
 	/**
-	 * Verify all ignorable states return empty string.
+	 * Verify the states that carry no content return empty string and the states that
+	 * report a failure are reported as a failure.
 	 */
 	@Test
-	@DisplayName("Bug #2: All ignorable states should return empty string")
+	@DisplayName("Bug #2: The ignorable states return empty string and the failing states report a failure")
 	void bug2_extractResponseText_allIgnorableStatesShouldReturnEmpty() throws Exception {
 		A2aNodeActionWithConfig action = new A2aNodeActionWithConfig(
 				agentCardWrapper, "test-agent", false, "output", "instruction", false);
@@ -162,7 +164,7 @@ class Issue3608ReproductionTest {
 		Method extractMethod = A2aNodeActionWithConfig.class.getDeclaredMethod("extractResponseText", java.util.Map.class);
 		extractMethod.setAccessible(true);
 
-		String[] ignorableStates = {"completed", "processing", "failed", "submitted", "canceled"};
+		String[] ignorableStates = {"completed", "processing", "submitted"};
 
 		for (String state : ignorableStates) {
 			java.util.Map<String, Object> result = new java.util.HashMap<>();
@@ -175,6 +177,21 @@ class Issue3608ReproductionTest {
 
 			assertEquals("", response,
 					String.format("State '%s' should return empty string", state));
+		}
+
+		String[] failingStates = {"failed", "canceled"};
+
+		for (String state : failingStates) {
+			java.util.Map<String, Object> result = new java.util.HashMap<>();
+			result.put("kind", "status-update");
+			java.util.Map<String, Object> status = new java.util.HashMap<>();
+			status.put("state", state);
+			result.put("status", status);
+
+			java.lang.reflect.InvocationTargetException thrown = assertThrows(
+					java.lang.reflect.InvocationTargetException.class, () -> extractMethod.invoke(action, result));
+			assertTrue(thrown.getCause() instanceof A2aRemoteCallException,
+					String.format("State '%s' should report a failure", state));
 		}
 	}
 
