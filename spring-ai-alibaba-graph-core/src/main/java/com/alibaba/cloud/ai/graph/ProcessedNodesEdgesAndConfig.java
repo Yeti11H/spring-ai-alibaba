@@ -50,6 +50,25 @@ public record ProcessedNodesEdgesAndConfig(StateGraph.Nodes nodes, StateGraph.Ed
 				Map.of());
 	}
 
+	/**
+	 * Builds the processed data without any rule. The rules of the sub graphs are
+	 * collected by {@link #process(StateGraph, CompileConfig)}, so a caller that builds
+	 * the record by hand has no rule to pass on.
+	 * @param nodes the nodes
+	 * @param edges the edges
+	 * @param interruptsBefore the nodes that interrupt before they run
+	 * @param interruptsAfter the nodes that interrupt after they run
+	 * @param keyStrategyMap the strategies of the exact state keys
+	 * @param parallelJoins the parallel joins
+	 * @param inlineGraphPaths the inline graph paths
+	 */
+	public ProcessedNodesEdgesAndConfig(StateGraph.Nodes nodes, StateGraph.Edges edges, Set<String> interruptsBefore,
+			Set<String> interruptsAfter, Map<String, KeyStrategy> keyStrategyMap, Map<String, String> parallelJoins,
+			Map<String, List<String>> inlineGraphPaths) {
+		this(nodes, edges, interruptsBefore, interruptsAfter, keyStrategyMap, KeyStrategyRule.NONE, parallelJoins,
+				inlineGraphPaths);
+	}
+
 	public ProcessedNodesEdgesAndConfig(StateGraph.Nodes nodes, StateGraph.Edges edges, Set<String> interruptsBefore,
 			Set<String> interruptsAfter, Map<String, KeyStrategy> keyStrategyMap) {
 		this(nodes, edges, interruptsBefore, interruptsAfter, keyStrategyMap, Map.of());
