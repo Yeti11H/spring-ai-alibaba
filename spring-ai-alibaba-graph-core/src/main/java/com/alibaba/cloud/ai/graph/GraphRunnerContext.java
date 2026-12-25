@@ -208,7 +208,8 @@ public class GraphRunnerContext {
 					&& !Boolean.TRUE.equals(checkpoint.runtimeData().get(SUBGRAPH_PARENT_EDIT))
 					&& initialState.data().keySet().stream()
 						.filter(key -> !compiledGraph.compileConfig.untrackedCheckpointKeys().contains(key))
-						.noneMatch(initialState.keyStrategies()::containsKey);
+						.noneMatch(key -> KeyStrategyResolver.resolve(initialState.keyStrategies(),
+								initialState.keyStrategyRules(), key) != null);
 			var resumed = RunnableConfig.builder(config)
 					.checkPointId(null)
 					.addMetadata(resumableAction.getResumeSubGraphId(), useChildCheckpoint
@@ -252,13 +253,19 @@ public class GraphRunnerContext {
 	// This temporary fix is to make sure the message provided by user is always the
 	// last element in the messages list.
 	private OverAllState stateCreate(Map<String, Object> inputs, OverAllState initialState) {
+		var strategies = new HashMap<>(compiledGraph.getKeyStrategyMap());
+		// A strategy that the caller registered on the initial state wins over the one
+		// of the graph.
+		strategies.putAll(initialState.keyStrategies());
 		var builder = OverAllStateBuilder.builder()
-				.withKeyStrategies(initialState.keyStrategies())
+				.withKeyStrategies(strategies)
+				.withKeyStrategyRules(compiledGraph.getKeyStrategyRules())
 				.withData(compiledGraph.liveCheckpointValues(inputs))
 				.withStore(initialState.getStore());
 		for (String key : compiledGraph.compileConfig.untrackedCheckpointKeys()) {
 			if (!initialState.containStrategy(key)) {
-				builder.withKeyStrategy(key, compiledGraph.getKeyStrategyMap().get(key));
+				builder.withKeyStrategy(key, KeyStrategyResolver.resolve(compiledGraph.getKeyStrategyMap(),
+						compiledGraph.getKeyStrategyRules(), key));
 			}
 		}
 		return builder.build();
