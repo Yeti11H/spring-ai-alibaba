@@ -19,11 +19,9 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
-import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.DisplayName;
@@ -31,13 +29,14 @@ import org.junit.jupiter.api.Test;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+
 /**
- * Characterization of the behaviour of the plain text Jackson serializer when the
- * state carries the marker keys {@code @type}, {@code @class} and {@code @typeHint}.
+ * The behaviour of the plain text Jackson serializer when the state carries the
+ * marker keys {@code @type}, {@code @class} and {@code @typeHint}.
  * <p>
  * These keys are the markers of the serializer itself. A state that carries a map
- * with such a key collides with them. This test records what actually happens on the
- * real checkpoint path, it does not claim that the behaviour is right.
+ * with such a key collides with them. The serializer refuses such a state instead of
+ * dropping the key without a word or reading it as a type.
  * </p>
  */
 class JacksonStateSerializerMarkerCollisionTest {
@@ -47,8 +46,8 @@ class JacksonStateSerializerMarkerCollisionTest {
 	};
 
 	@Test
-	@DisplayName("A nested map with an unknown @type marker fails the whole read")
-	void aNestedMapWithAnUnknownTypeMarkerFailsTheWholeRead() throws Exception {
+	@DisplayName("A nested map with a marker key is refused when the state is written")
+	void aNestedMapWithAMarkerKeyIsRefusedWhenTheStateIsWritten() throws Exception {
 		Map<String, Object> product = new LinkedHashMap<>();
 		product.put("@type", "Product");
 		product.put("name", "a product");
@@ -56,46 +55,16 @@ class JacksonStateSerializerMarkerCollisionTest {
 		Map<String, Object> data = new LinkedHashMap<>();
 		data.put("payload", product);
 
-		System.out.println("[nested @type] json = " + writeJson(data));
-
-		var thrown = Assertions.assertThrows(Exception.class, () -> roundTrip(data));
-		System.out.println("[nested @type] thrown = " + thrown.getClass().getName() + ": " + thrown.getMessage());
+		var thrown = Assertions.assertThrows(ReservedMarkerKeyException.class, () -> write(data));
+		Assertions.assertEquals("@type", thrown.getKey());
+		Assertions.assertEquals("state.payload.@type", thrown.getPath());
+		Assertions.assertTrue(thrown.getMessage().contains("@type"), thrown.getMessage());
+		Assertions.assertTrue(thrown.getMessage().contains("state.payload"), thrown.getMessage());
 	}
 
 	@Test
-	@DisplayName("A top level map with an unknown @type marker loses the key on the way back")
-	void aTopLevelMapWithAnUnknownTypeMarkerLosesTheKeyOnTheWayBack() throws Exception {
-		Map<String, Object> data = new LinkedHashMap<>();
-		data.put("@type", "Product");
-		data.put("name", "a product");
-
-		System.out.println("[top level @type] json = " + writeJson(data));
-
-		var read = roundTrip(data);
-		System.out.println("[top level @type] read = " + read);
-	}
-
-	@Test
-	@DisplayName("A nested map with a @class marker names a class")
-	void aNestedMapWithAClassMarkerNamesAClass() throws Exception {
-		Map<String, Object> payload = new LinkedHashMap<>();
-		payload.put("@class", "java.util.ArrayList");
-		payload.put("someKey", "someValue");
-
-		Map<String, Object> data = new LinkedHashMap<>();
-		data.put("payload", payload);
-
-		System.out.println("[nested @class] json = " + writeJson(data));
-
-		var read = roundTrip(data);
-		var value = read.get("payload");
-		System.out.println("[nested @class] read payload type = " + value.getClass().getName());
-		System.out.println("[nested @class] read payload = " + value);
-	}
-
-	@Test
-	@DisplayName("A nested map with a @class marker of a class that is not on the classpath")
-	void aNestedMapWithAClassMarkerOfAnUnknownClass() throws Exception {
+	@DisplayName("A map with a @class marker key is refused when the state is written")
+	void aMapWithAClassMarkerKeyIsRefusedWhenTheStateIsWritten() throws Exception {
 		Map<String, Object> payload = new LinkedHashMap<>();
 		payload.put("@class", "com.example.NotOnTheClasspath");
 		payload.put("someKey", "someValue");
@@ -103,16 +72,14 @@ class JacksonStateSerializerMarkerCollisionTest {
 		Map<String, Object> data = new LinkedHashMap<>();
 		data.put("payload", payload);
 
-		System.out.println("[nested @class unknown] json = " + writeJson(data));
-
-		var thrown = Assertions.assertThrows(Exception.class, () -> roundTrip(data));
-		System.out.println("[nested @class unknown] thrown = " + thrown.getClass().getName() + ": "
-				+ thrown.getMessage());
+		var thrown = Assertions.assertThrows(ReservedMarkerKeyException.class, () -> write(data));
+		Assertions.assertEquals("@class", thrown.getKey());
+		Assertions.assertEquals("state.payload.@class", thrown.getPath());
 	}
 
 	@Test
-	@DisplayName("A nested map with a @typeHint marker names a class")
-	void aNestedMapWithATypeHintMarkerNamesAClass() throws Exception {
+	@DisplayName("A map with a @typeHint marker key is refused when the state is written")
+	void aMapWithATypeHintMarkerKeyIsRefusedWhenTheStateIsWritten() throws Exception {
 		Map<String, Object> payload = new LinkedHashMap<>();
 		payload.put("@typeHint", "java.util.HashMap");
 		payload.put("someKey", "someValue");
@@ -120,17 +87,26 @@ class JacksonStateSerializerMarkerCollisionTest {
 		Map<String, Object> data = new LinkedHashMap<>();
 		data.put("payload", payload);
 
-		System.out.println("[nested @typeHint] json = " + writeJson(data));
-
-		var read = roundTrip(data);
-		var value = read.get("payload");
-		System.out.println("[nested @typeHint] read payload type = " + value.getClass().getName());
-		System.out.println("[nested @typeHint] read payload = " + value);
+		var thrown = Assertions.assertThrows(ReservedMarkerKeyException.class, () -> write(data));
+		Assertions.assertEquals("@typeHint", thrown.getKey());
+		Assertions.assertEquals("state.payload.@typeHint", thrown.getPath());
 	}
 
 	@Test
-	@DisplayName("A list that carries a marker map fails the whole read")
-	void aListThatCarriesAMarkerMapFailsTheWholeRead() throws Exception {
+	@DisplayName("A top level map with a marker key is refused when the state is written")
+	void aTopLevelMapWithAMarkerKeyIsRefusedWhenTheStateIsWritten() throws Exception {
+		Map<String, Object> data = new LinkedHashMap<>();
+		data.put("@type", "Product");
+		data.put("name", "a product");
+
+		var thrown = Assertions.assertThrows(ReservedMarkerKeyException.class, () -> write(data));
+		Assertions.assertEquals("@type", thrown.getKey());
+		Assertions.assertEquals("state.@type", thrown.getPath());
+	}
+
+	@Test
+	@DisplayName("A marker key inside a list is refused when the state is written")
+	void aMarkerKeyInsideAListIsRefusedWhenTheStateIsWritten() throws Exception {
 		Map<String, Object> product = new LinkedHashMap<>();
 		product.put("@type", "Product");
 		product.put("name", "a product");
@@ -138,80 +114,61 @@ class JacksonStateSerializerMarkerCollisionTest {
 		Map<String, Object> data = new LinkedHashMap<>();
 		data.put("payload", List.of(product));
 
-		System.out.println("[list with @type] json = " + writeJson(data));
-
-		var thrown = Assertions.assertThrows(Exception.class, () -> roundTrip(data));
-		System.out.println("[list with @type] thrown = " + thrown.getClass().getName() + ": " + thrown.getMessage());
+		var thrown = Assertions.assertThrows(ReservedMarkerKeyException.class, () -> write(data));
+		Assertions.assertEquals("@type", thrown.getKey());
+		Assertions.assertEquals("state.payload[0].@type", thrown.getPath());
 	}
 
 	@Test
-	@DisplayName("A nested map with a known @type marker is read back as that type")
-	void aNestedMapWithAKnownTypeMarkerIsReadBackAsThatType() throws Exception {
+	@DisplayName("The message of the refusal names the key and does not carry the value")
+	void theMessageOfTheRefusalNamesTheKeyAndDoesNotCarryTheValue() throws Exception {
 		Map<String, Object> payload = new LinkedHashMap<>();
-		payload.put("@type", "GraphResponse");
-		payload.put("name", "a product");
-
-		Map<String, Object> data = new LinkedHashMap<>();
-		data.put("payload", payload);
-
-		System.out.println("[known @type] json = " + writeJson(data));
-
-		try {
-			var read = roundTrip(data);
-			var value = read.get("payload");
-			System.out.println("[known @type] read payload type = " + value.getClass().getName());
-			System.out.println("[known @type] read payload = " + value);
-		}
-		catch (Exception ex) {
-			System.out.println("[known @type] thrown = " + ex.getClass().getName() + ": " + ex.getMessage());
-		}
-	}
-
-	@Test
-	@DisplayName("A @class marker loads the class, which runs its static initialiser")
-	void aClassMarkerLoadsTheClassWhichRunsItsStaticInitialiser() throws Exception {
-		int before = MarkerProbe.initialisations();
-
-		Map<String, Object> payload = new LinkedHashMap<>();
-		payload.put("@class", MarkerProbe.class.getName());
+		payload.put("@type", "a secret value that must not be logged");
 		payload.put("someKey", "someValue");
 
 		Map<String, Object> data = new LinkedHashMap<>();
 		data.put("payload", payload);
 
-		roundTrip(data);
-
-		System.out.println("[static initialiser] initialisations = " + before + " -> "
-				+ MarkerProbe.initialisations());
+		var thrown = Assertions.assertThrows(ReservedMarkerKeyException.class, () -> write(data));
+		Assertions.assertFalse(thrown.getMessage().contains("a secret value"), thrown.getMessage());
+		Assertions.assertTrue(thrown.getMessage().contains("reserved"), thrown.getMessage());
 	}
 
-	/**
-	 * A class with a static initialiser, to see whether the marker of the serializer
-	 * loads the class.
-	 */
-	public static class MarkerProbe {
+	@Test
+	@DisplayName("A state without a marker key is written and read back unchanged")
+	void aStateWithoutAMarkerKeyIsWrittenAndReadBackUnchanged() throws Exception {
+		Map<String, Object> payload = new LinkedHashMap<>();
+		payload.put("name", "a product");
+		payload.put("kind", "book");
 
-		private static final AtomicInteger INITIALISATIONS = new AtomicInteger();
+		Map<String, Object> data = new LinkedHashMap<>();
+		data.put("payload", payload);
+		data.put("count", 3);
 
-		static {
-			INITIALISATIONS.incrementAndGet();
-		}
-
-		public static int initialisations() {
-			return INITIALISATIONS.get();
-		}
+		var read = roundTrip(data);
+		Assertions.assertEquals("a product", ((Map<?, ?>) read.get("payload")).get("name"));
+		Assertions.assertEquals("book", ((Map<?, ?>) read.get("payload")).get("kind"));
+		Assertions.assertEquals(3, read.get("count"));
 	}
 
-	private String writeJson(Map<String, Object> data) throws Exception {
+	@Test
+	@DisplayName("The markers the framework writes itself are not affected")
+	void theMarkersTheFrameworkWritesItselfAreNotAffected() throws Exception {
+		// The framework writes "@type" itself when it turns a GraphResponse into a
+		// snapshot. The check runs before that conversion, so it never sees those.
+		var response = com.alibaba.cloud.ai.graph.GraphResponse.of("a result");
+		Map<String, Object> data = new LinkedHashMap<>();
+		data.put("graphResponse", response);
+
+		var read = roundTrip(data);
+		Assertions.assertNotNull(read.get("graphResponse"));
+	}
+
+	private void write(Map<String, Object> data) throws Exception {
 		var bytes = new ByteArrayOutputStream();
 		try (var out = new ObjectOutputStream(bytes)) {
 			serializer.writeData(data, out);
 		}
-		// The payload is the last thing that was written, the header of the object
-		// stream comes first.
-		var text = bytes.toString(StandardCharsets.UTF_8);
-		var start = text.indexOf('{');
-		return start >= 0 ? text.substring(start) : text;
 	}
 
 	private Map<String, Object> roundTrip(Map<String, Object> data) throws Exception {

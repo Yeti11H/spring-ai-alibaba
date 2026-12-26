@@ -110,6 +110,11 @@ public abstract class JacksonStateSerializer extends PlainTextStateSerializer {
 
 	@Override
 	public final void writeData(Map<String, Object> data, ObjectOutput out) throws IOException {
+		// The check runs on the state as it came in, before the normalization. The
+		// markers the serializer writes itself are produced by the normalization, so
+		// they are not seen here and are not affected. Only a marker that came in with
+		// the user's data is refused.
+		ReservedMarkerKeyChecker.check(data, "state");
 		// Normalize state before serialization to convert non-serializable objects
 		// (GraphResponse, CompletableFuture) into serializable structures
 		Map<String, Object> normalized = normalizeForSerialization(data);
