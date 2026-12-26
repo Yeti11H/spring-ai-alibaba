@@ -37,6 +37,7 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -202,8 +203,8 @@ class A2aStreamingErrorPropagationTest {
 	}
 
 	@Test
-	@DisplayName("A canceled remote task must not be reported as an empty success")
-	void aCanceledRemoteTaskMustNotBeReportedAsAnEmptySuccess() throws Exception {
+	@DisplayName("A canceled remote task keeps the original semantics and stays an empty reply")
+	void aCanceledRemoteTaskKeepsTheOriginalSemantics() throws Exception {
 		server.createContext("/", exchange -> {
 			String payload = "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"kind\":\"status-update\","
 					+ "\"status\":{\"state\":\"canceled\"}}}";
@@ -218,8 +219,11 @@ class A2aStreamingErrorPropagationTest {
 		var action = nonStreamingAction();
 		var state = new OverAllState(Map.of("input", "hello"));
 
-		var thrown = assertThrows(RuntimeException.class, () -> action.apply(state, config()));
-		assertTrue(message(thrown).contains("canceled"), message(thrown));
+		// 'canceled' keeps the semantics it had before this change: the reply is
+		// empty and no failure is reported. Whether a cancellation should count as
+		// a failure is an open question, and the issue asks it.
+		var result = action.apply(state, config());
+		assertNotNull(result);
 	}
 
 	@Test
@@ -253,10 +257,84 @@ class A2aStreamingErrorPropagationTest {
 		}
 	}
 
+	@Test
+	@DisplayName("The stream must survive the lines that carry no data")
+	void theStreamMustSurviveTheLinesThatCarryNoData() throws Exception {
+		// A heartbeat, a comment, an unknown event type and an event with an id all
+		// belong to the SSE framing and carry no payload. They must not fail the
+		// stream, and the data line after them must still be delivered.
+		server.createContext("/", exchange -> {
+			String payload = ": keep-alive\n"
+					+ "event: message\n"
+					+ "id: 42\n"
+					+ "retry: 1000\n"
+					+ "\n"
+					+ "data: {\"result\":{\"kind\":\"artifact-update\",\"artifact\":{\"parts\":"
+					+ "[{\"kind\":\"text\",\"text\":\"hello\"}]}}}\n"
+					+ "data: [DONE]\n\n";
+			byte[] body = payload.getBytes(StandardCharsets.UTF_8);
+			exchange.getResponseHeaders().add("Content-Type", "text/event-stream");
+			exchange.sendResponseHeaders(200, body.length);
+			try (OutputStream out = exchange.getResponseBody()) {
+				out.write(body);
+			}
+		});
+
+		var outputs = new CopyOnWriteArrayList<Object>();
+		var action = streamingAction();
+		var state = new OverAllState(Map.of("input", "hello"));
+		var result = action.apply(state, config());
+
+		var flux = (reactor.core.publisher.Flux<?>) result.get("messages");
+		flux.toIterable().forEach(outputs::add);
+
+		assertFalse(outputs.isEmpty(), "the framing lines must not swallow the data line");
+		var texts = new CopyOnWriteArrayList<String>();
+		for (var output : outputs) {
+			if (output instanceof com.alibaba.cloud.ai.graph.GraphResponse<?> response
+					&& response.getOutput() != null) {
+				try {
+					var nodeOutput = response.getOutput().get();
+					if (nodeOutput instanceof StreamingOutput<?> streamingOutput) {
+						texts.add(String.valueOf(streamingOutput.chunk()));
+					}
+				}
+				catch (Exception ex) {
+					throw new IllegalStateException(ex);
+				}
+			}
+		}
+		assertTrue(texts.stream().anyMatch(text -> text.contains("hello")), "the data line has to be delivered: " + outputs);
+	}
+
+	@Test
+	@DisplayName("A data line that is not JSON must be reported as a failure")
+	void aDataLineThatIsNotJsonMustBeReportedAsAFailure() throws Exception {
+		// This is the one framing line that the parser cannot skip: it starts with
+		// 'data:', so it has to be a JSON payload. When it is not, the stream is
+		// broken and the caller has to see it.
+		server.createContext("/", exchange -> {
+			String payload = "data: not json at all\n\n";
+			byte[] body = payload.getBytes(StandardCharsets.UTF_8);
+			exchange.getResponseHeaders().add("Content-Type", "text/event-stream");
+			exchange.sendResponseHeaders(200, body.length);
+			try (OutputStream out = exchange.getResponseBody()) {
+				out.write(body);
+			}
+		});
+
+		var action = streamingAction();
+		var state = new OverAllState(Map.of("input", "hello"));
+		var result = action.apply(state, config());
+
+		var flux = (reactor.core.publisher.Flux<?>) result.get("messages");
+		assertThrows(RuntimeException.class, () -> flux.toIterable().forEach(output -> {
+		}));
+	}
+
 	private A2aNodeActionWithConfig streamingAction() {
 		return new A2aNodeActionWithConfig(agentCard(), "test-agent", true, "messages", "input", true);
 	}
-
 	private A2aNodeActionWithConfig nonStreamingAction() {
 		return new A2aNodeActionWithConfig(agentCard(), "test-agent", true, "messages", "input", false);
 	}

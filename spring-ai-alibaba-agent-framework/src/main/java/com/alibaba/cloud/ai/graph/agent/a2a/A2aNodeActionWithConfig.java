@@ -625,10 +625,8 @@ public class A2aNodeActionWithConfig implements NodeActionWithConfig {
 					return "";
 				}
 				else if ("canceled".equals(state)) {
-					// The remote agent canceled the task. It is not turned into an empty
-					// reply, because the caller would read that as a successful call.
-					throw new A2aRemoteCallException("The remote agent reported the state 'canceled'"
-							+ describeStatusMessage(status));
+					// canceled state should be ignored
+					return "";
 				}
 				else {
 					return "Agent State: " + state;

@@ -164,7 +164,7 @@ class Issue3608ReproductionTest {
 		Method extractMethod = A2aNodeActionWithConfig.class.getDeclaredMethod("extractResponseText", java.util.Map.class);
 		extractMethod.setAccessible(true);
 
-		String[] ignorableStates = {"completed", "processing", "submitted"};
+		String[] ignorableStates = {"completed", "processing", "submitted", "canceled"};
 
 		for (String state : ignorableStates) {
 			java.util.Map<String, Object> result = new java.util.HashMap<>();
@@ -179,7 +179,7 @@ class Issue3608ReproductionTest {
 					String.format("State '%s' should return empty string", state));
 		}
 
-		String[] failingStates = {"failed", "canceled"};
+		String[] failingStates = {"failed"};
 
 		for (String state : failingStates) {
 			java.util.Map<String, Object> result = new java.util.HashMap<>();
